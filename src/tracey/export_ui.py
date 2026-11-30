@@ -67,6 +67,13 @@ OWN = -1  # assigned to a file that has settings of its own, no saved profile
 INPUT_WIDTH = 120
 COMPANIONS = ("mask", "shadow")
 SAMPLE_SOURCE = Path("products") / "photo.jpg"
+OVERVIEW_EMPTY = "No parts yet, the PDF is named after its first file"
+OVERVIEW_HINT = (
+    "Builds the name of the PDF from these parts, in order. Source name, folder"
+    " name, file dates, input fields and choice lists come from the PDF's first"
+    " file; input fields and choice lists show up on the file rows, where Same"
+    " for all sets one value for the whole batch. Counters number the PDFs."
+)
 COLLISION_HINT = "Some files would be written under the same name, rename one of them"
 
 
@@ -229,6 +236,7 @@ class ExportPage(QWidget):
         self.output_dir = ""
         self.worker: ExportWorker | None = None
         self.cancelling = False
+        self.overviews: dict[Path, str] = {}
 
         self.trace_changed.connect(self.on_trace_changed)
 
@@ -329,10 +337,12 @@ class ExportPage(QWidget):
             self.build_path(),
             self.build_naming(),
             self.build_write(),
+            self.build_extras(),
         ):
             stages.addWidget(section)
             section.toggle.toggled.connect(fit)
         self.naming_editor.rebuilt.connect(fit)
+        self.overview_editor.rebuilt.connect(fit)
         stages.addStretch()
         scroll.setWidget(content)
         fit()
@@ -616,7 +626,10 @@ class ExportPage(QWidget):
 
     def relabel_values(self, old: str, new: str) -> None:
         still_used = {
-            t.label for t in self.naming_editor.pattern.tokens if t.kind.per_file
+            t.label
+            for editor in (self.naming_editor, self.overview_editor)
+            for t in editor.pattern.tokens
+            if t.kind.per_file
         }
         if old == new or not old or old in still_used:
             return
@@ -663,6 +676,43 @@ class ExportPage(QWidget):
         section.row("TIFF compression", self.tiff_compression)
         section.toggle.setChecked(True)
         return section
+
+    def build_extras(self) -> Section:
+        self.overview_enabled = QCheckBox("Write an overview PDF")
+        self.overview_enabled.toggled.connect(
+            lambda v: self.edit_files("overview_enabled", v)
+        )
+
+        self.overview_editor = NamingEditor(OVERVIEW_EMPTY, OVERVIEW_HINT)
+        self.overview_editor.changed.connect(self.edit_overview_naming)
+        self.overview_editor.relabeled.connect(self.relabel_values)
+
+        hint = label(
+            "After each batch, lays out every exported file on A4 pages, three"
+            " by three with its file name below, and saves the PDF in the output"
+            " folder. Each profile gets one PDF, profiles whose PDF names come out"
+            " the same share one.",
+            "muted",
+        )
+        hint.setWordWrap(True)
+
+        section = Section("Extras")
+        section.row("Overview", self.overview_enabled)
+        section.row("", hint)
+        for text, field in self.overview_editor.rows_for():
+            section.row(text, field)
+        section.track([self.overview_enabled])
+        return section
+
+    def edit_overview_naming(self, pattern: NamePattern) -> None:
+        if self.loading:
+            return
+        before = input_signature(self.profile().overview_naming)
+        self.edit("overview_naming", pattern)
+        if self.profile().overview_enabled and input_signature(pattern) != before:
+            self.refresh_sources()
+        else:
+            self.refresh_names()
 
     # --- profile ---------------------------------------------------------------
 
@@ -735,6 +785,8 @@ class ExportPage(QWidget):
         self.shadow_grade_k.setChecked(p.shadow_grade_k)
         self.naming_enabled.setChecked(p.naming_enabled)
         self.naming_editor.load(p.naming)
+        self.overview_enabled.setChecked(p.overview_enabled)
+        self.overview_editor.load(p.overview_naming)
 
     def edit_files(self, field: str, value: Any) -> None:
         """Edits a setting that decides which slots the file rows show."""
@@ -933,7 +985,14 @@ class ExportPage(QWidget):
         self.refresh_names()
 
     def input_tokens(self, p: ExportProfile) -> list[Token]:
-        return p.naming.inputs() if p.naming_enabled else []
+        tokens = p.naming.inputs() if p.naming_enabled else []
+        if p.overview_enabled:
+            labels = {t.label for t in tokens}
+            tokens += [t for t in p.overview_naming.inputs() if t.label not in labels]
+        return tokens
+
+    def values_for(self, source: Path) -> dict[str, str]:
+        return {**self.values.get(source, {}), **self.shared}
 
     def uses_input(self, source: Path, name: str) -> bool:
         tokens = self.input_tokens(self.profile_for(source))
@@ -1090,8 +1149,7 @@ class ExportPage(QWidget):
         for source in self.sources:
             p = self.profile_for(source)
             if p.naming_enabled:
-                values = {**self.values.get(source, {}), **self.shared}
-                jobs.append(Job(source, p.naming, values))
+                jobs.append(Job(source, p.naming, self.values_for(source)))
             elif source in self.names:
                 names[source] = self.names[source]
         names.update(zip((job.source for job in jobs), resolve(jobs, now)))
@@ -1112,6 +1170,35 @@ class ExportPage(QWidget):
             stem = self.export_names(now).get(shown, shown.stem)
         extension = img.EXTENSIONS[p.formats[0]] if p.formats else ""
         return f"{stem}{extension}\nfrom {source.name}"
+
+    def overview_groups(self) -> list[tuple[ExportProfile, list[Path]]]:
+        groups: dict[int, tuple[ExportProfile, list[Path]]] = {}
+        for source in self.sources:
+            p = self.profile_for(source)
+            if p.overview_enabled:
+                groups.setdefault(id(p), (p, []))[1].append(source)
+        return list(groups.values())
+
+    def overview_names(self, now: datetime) -> list[tuple[str, list[Path]]]:
+        groups = self.overview_groups()
+        jobs = [
+            Job(sources[0], p.overview_naming, self.values_for(sources[0]))
+            for p, sources in groups
+        ]
+        names = resolve(jobs, now)
+        return [(name, sources) for name, (_, sources) in zip(names, groups)]
+
+    def overview_preview(self, now: datetime) -> str:
+        p = self.profile()
+        if not p.overview_enabled:
+            return "Off, no overview PDF is written"
+        first = self.editing
+        if first is None:
+            first = next((s for s in self.sources if self.profile_for(s) is p), None)
+        source = first or SAMPLE_SOURCE
+        values = self.values_for(first) if first else {}
+        name = resolve([Job(source, p.overview_naming, values)], now)[0]
+        return f"{name}.pdf\nfrom {source.name}"
 
     def refresh_names(self) -> None:
         now = datetime.now()
@@ -1153,6 +1240,7 @@ class ExportPage(QWidget):
                 set_role(row.name, "")
 
         self.naming_editor.set_preview(self.naming_preview(now))
+        self.overview_editor.set_preview(self.overview_preview(now))
         self.refresh()
 
     def drop_slot(self, kind: str, source: Path, found: dict[Path, Path]) -> DropSlot:
@@ -1263,6 +1351,19 @@ class ExportPage(QWidget):
             return COLLISION_HINT
         return DONE_HINT if self.sources and not self.pending() else RUN_HINT
 
+    def overview_jobs(self, now: datetime) -> dict[Path, list[Path]]:
+        jobs: dict[Path, list[Path]] = {}
+        files: dict[str, Path] = {}
+        for name, sources in self.overview_names(now):
+            path = files.setdefault(
+                name.casefold(), Path(self.output_dir) / f"{name}.pdf"
+            )
+            jobs.setdefault(path, []).extend(sources)
+        return {
+            path: sorted(sources, key=self.sources.index)
+            for path, sources in jobs.items()
+        }
+
     def start(self) -> None:
         if not self.can_run():
             return
@@ -1270,6 +1371,8 @@ class ExportPage(QWidget):
         for source in self.queue:
             self.results.pop(source, None)
         self.cancelling = False
+        self.overviews = {}
+        now = datetime.now()
         # one copy per profile, so edits during the batch leave it alone
         copies: dict[int, ExportProfile] = {}
         jobs: list[tuple[Path, ExportProfile]] = []
@@ -1281,10 +1384,13 @@ class ExportPage(QWidget):
             Path(self.output_dir),
             masks=dict(self.masks),
             shadows=dict(self.shadows),
-            names=self.export_names(datetime.now()),
+            names=self.export_names(now),
+            overviews=self.overview_jobs(now),
+            exported={s: list(self.results[s].outputs) for s in self.done()},
             parent=self,
         )
         self.worker.exported.connect(self.on_exported)
+        self.worker.overview_written.connect(self.on_overview_written)
         self.worker.finished.connect(self.on_batch_finished)
 
         for row, path in zip(self.source_list.rows, self.sources):
@@ -1314,6 +1420,16 @@ class ExportPage(QWidget):
             if index < len(self.source_list.rows):
                 self.source_list.rows[index].set_result(result)
         self.refresh()
+
+    def on_overview_written(self, path: Path, error: str) -> None:
+        self.overviews[path] = error
+        self.refresh()
+
+    def overview_status(self) -> str:
+        return "".join(
+            f", {path.name} failed: {error}" if error else f", {path.name} written"
+            for path, error in self.overviews.items()
+        )
 
     def on_batch_finished(self) -> None:
         if self.worker:
@@ -1346,6 +1462,7 @@ class ExportPage(QWidget):
                 f"{verb}: {exported} of {len(self.sources)} exported"
                 + (f", {failed} failed" if failed else "")
                 + (f", {waiting} waiting" if waiting else "")
+                + self.overview_status()
             )
         if not self.sources:
             return "Drop images or folders to get started."

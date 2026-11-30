@@ -7,9 +7,19 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
-from tracey.naming import NamePattern
+from tracey.naming import Kind, NamePattern, Token
+
+OVERVIEW_NAME = "Overview"
 
 log = logging.getLogger(__name__)
+
+
+def overview_pattern() -> NamePattern:
+    return NamePattern([Token(Kind.TEXT, text=OVERVIEW_NAME)])
+
+
+def overview_from_json(text: str) -> NamePattern:
+    return NamePattern.from_json(text) if text else overview_pattern()
 
 
 class Choice(IntEnum):
@@ -132,10 +142,18 @@ class ExportProfile:
     naming_enabled: bool = False
     naming: NamePattern = field(default_factory=NamePattern)
 
+    overview_enabled: bool = False
+    overview_naming: NamePattern = field(default_factory=overview_pattern)
+
     formats: list[ImageFormat] = field(default_factory=list[ImageFormat])
 
     def copy(self) -> ExportProfile:
-        return replace(self, formats=list(self.formats), naming=self.naming.copy())
+        return replace(
+            self,
+            formats=list(self.formats),
+            naming=self.naming.copy(),
+            overview_naming=self.overview_naming.copy(),
+        )
 
 
 MIGRATIONS = [
@@ -215,6 +233,17 @@ MIGRATIONS = [
     ALTER TABLE export_profile ADD COLUMN naming_enabled     BOOLEAN NOT NULL DEFAULT 0;
     ALTER TABLE export_profile ADD COLUMN naming             TEXT    NOT NULL DEFAULT '';
     """,
+    """
+    ALTER TABLE export_profile ADD COLUMN overview_enabled   BOOLEAN NOT NULL DEFAULT 0;
+    ALTER TABLE export_profile ADD COLUMN overview_name      TEXT    NOT NULL DEFAULT '';
+    """,
+    """
+    ALTER TABLE export_profile RENAME COLUMN overview_name TO overview_naming;
+    UPDATE export_profile SET overview_naming = json_object(
+        'separator', '_',
+        'tokens', json_array(json_object('kind', 'text', 'text', overview_naming))
+    ) WHERE overview_naming != '';
+    """,
 ]
 
 PROFILE_COLUMNS = (
@@ -230,7 +259,8 @@ PROFILE_COLUMNS = (
     "path_enabled, path_source, path_name, "
     "shadow_enabled, shadow_opacity, shadow_op, shadow_k_only, shadow_grade_k, "
     "bpc, intent, "
-    "naming_enabled, naming"
+    "naming_enabled, naming, "
+    "overview_enabled, overview_naming"
 )
 
 
@@ -274,6 +304,8 @@ def profile_values(p: ExportProfile) -> tuple[Any, ...]:
         int(p.intent),
         int(p.naming_enabled),
         p.naming.to_json(),
+        int(p.overview_enabled),
+        p.overview_naming.to_json(),
     )
 
 
@@ -318,6 +350,8 @@ def profile_from_row(row: tuple[Any, ...]) -> ExportProfile:
         intent=RenderingIntent(row[36]),
         naming_enabled=bool(row[37]),
         naming=NamePattern.from_json(row[38]),
+        overview_enabled=bool(row[39]),
+        overview_naming=overview_from_json(row[40]),
         formats=[],
     )
 

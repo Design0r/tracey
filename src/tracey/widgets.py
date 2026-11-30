@@ -295,7 +295,9 @@ class Section(QWidget):
     def switch(self, enabled: QCheckBox) -> None:
         """Adds the stage's Enabled checkbox and shows its state on the header."""
         self.row("Enabled", enabled)
+        self.track([enabled])
 
+    def track(self, boxes: list[QCheckBox]) -> None:
         self.badge = QLabel()
         self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         header = QHBoxLayout(self.toggle)
@@ -303,8 +305,12 @@ class Section(QWidget):
         header.addStretch()
         header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        enabled.toggled.connect(self.set_active)
-        self.set_active(enabled.isChecked())
+        def update() -> None:
+            self.set_active(any(box.isChecked() for box in boxes))
+
+        for box in boxes:
+            box.toggled.connect(update)
+        update()
 
     def set_active(self, active: bool) -> None:
         self.toggle.setProperty("active", active)

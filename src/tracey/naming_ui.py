@@ -20,6 +20,13 @@ from tracey.widgets import SpinBox, label
 DATE_SOURCES = ("Export date", "File modified")
 NONE_CHOICE = "—"
 EDITOR_WIDTH = 120
+EXPORT_EMPTY = "No parts yet, the files keep their names"
+EXPORT_HINT = (
+    "Builds the names of the exports from these parts, in order. Input"
+    " fields and choice lists show up on every file row, to type a product"
+    " ID or pick a value per file. Counters number the files in list order."
+    " A name typed into a file's name field overrides the pattern."
+)
 
 
 def safe_validator(
@@ -216,8 +223,9 @@ class NamingEditor(QWidget):
     relabeled = Signal(str, str)
     rebuilt = Signal()
 
-    def __init__(self):
+    def __init__(self, empty: str = EXPORT_EMPTY, hint: str = EXPORT_HINT):
         super().__init__()
+        self.hint = hint
         self.pattern = NamePattern()
         self.rows: list[TokenRow] = []
 
@@ -235,7 +243,7 @@ class NamingEditor(QWidget):
         self.parts_layout = QVBoxLayout(self.parts)
         self.parts_layout.setContentsMargins(0, 0, 0, 0)
         self.parts_layout.setSpacing(4)
-        self.empty = label("No parts yet, the files keep their names", "muted")
+        self.empty = label(empty, "muted")
         self.parts_layout.addWidget(self.empty)
 
         self.kind_combo = QComboBox()
@@ -258,13 +266,7 @@ class NamingEditor(QWidget):
         )
 
     def rows_for(self) -> list[tuple[str | None, QWidget]]:
-        hint = label(
-            "Builds the names of the exports from these parts, in order. Input"
-            " fields and choice lists show up on every file row, to type a product"
-            " ID or pick a value per file. Counters number the files in list order."
-            " A name typed into a file's name field overrides the pattern.",
-            "muted",
-        )
+        hint = label(self.hint, "muted")
         hint.setWordWrap(True)
         return [
             ("Separator", self.separator),

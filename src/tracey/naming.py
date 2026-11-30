@@ -20,6 +20,7 @@ DATE_FORMATS = [
     "YYMMDD",
     "DDMMYYYY",
     "DD.MM.YYYY",
+    "YY",
     "YYYY",
     "YYYY-MM",
     "YYYYMMDD-hhmmss",
