@@ -391,6 +391,25 @@ class NameLabel(QLabel):
             self.clicked.emit()
 
 
+class ClickLabel(QLabel):
+    clicked = Signal()
+
+    def set_clickable(self, clickable: bool) -> None:
+        if self.property("clickable") == clickable:
+            return
+        self.setProperty("clickable", clickable)
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor
+            if clickable
+            else Qt.CursorShape.ArrowCursor
+        )
+        repolish(self)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self.property("clickable") and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+
 class EntryRow(QWidget):
     def __init__(
         self,
@@ -408,7 +427,7 @@ class EntryRow(QWidget):
         self.name = NameLabel(text)
         self.name.set_selectable(False)
         self.name.setToolTip(tooltip)
-        self.status = QLabel()
+        self.status = ClickLabel()
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 4, 2)
@@ -422,13 +441,14 @@ class EntryRow(QWidget):
         show_result(self.status, result)
 
 
-def show_result(status: QLabel, result: img.ExportResult | None) -> None:
+def show_result(status: ClickLabel, result: img.ExportResult | None) -> None:
+    status.set_clickable(bool(result and result.error))
     if result is None:
         status.clear()
         status.setToolTip("")
     elif result.error:
         status.setText("Failed")
-        status.setToolTip(result.error)
+        status.setToolTip(f"{result.error}\n\nClick to show the log")
         set_role(status, "error")
     else:
         status.setText("Done")
@@ -449,7 +469,7 @@ class FileRow:
 
         self.name = NameLabel(text)
         self.name.set_selectable(False)
-        self.status = QLabel()
+        self.status = ClickLabel()
         self.status.setMinimumWidth(48)
 
     def set_result(self, result: img.ExportResult | None) -> None:
@@ -466,6 +486,8 @@ def table_cell(widget: QWidget) -> QWidget:
 
 
 class FileTable(QTableWidget):
+    failure_clicked = Signal()
+
     ROW_HEIGHT = 40
     CELL_MARGIN = 4
 
@@ -533,6 +555,7 @@ class FileTable(QTableWidget):
         for index, (text, on_remove, tooltip, cells) in enumerate(entries):
             row = FileRow(text, on_remove)
             row.name.setToolTip(tooltip)
+            row.status.clicked.connect(self.failure_clicked)
             place(
                 first + index,
                 [

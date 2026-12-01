@@ -356,6 +356,10 @@ def profile_from_row(row: tuple[Any, ...]) -> ExportProfile:
     )
 
 
+class StoreError(Exception):
+    pass
+
+
 @contextmanager
 def connection(path: Path) -> Generator[sqlite3.Connection]:
     conn = sqlite3.connect(path)
@@ -419,13 +423,13 @@ class Store:
                 ).fetchone()
                 created = replace(p, id=row[0])
                 self.save_formats(db, created)
-        except sqlite3.Error:
-            log.error("failed to create profile")
-            return 0
+        except sqlite3.Error as e:
+            log.exception('failed to create profile "%s"', p.name)
+            raise StoreError(str(e)) from e
 
         return created.id
 
-    def update_profile(self, p: ExportProfile) -> bool:
+    def update_profile(self, p: ExportProfile) -> None:
         assignments = ", ".join(
             f"{column.strip()} = ?" for column in PROFILE_COLUMNS.split(",")
         )
@@ -436,12 +440,18 @@ class Store:
                     (*profile_values(p), p.id),
                 )
                 self.save_formats(db, p)
-        except sqlite3.Error:
-            log.error(f"failed to update profile {p.id}")
-            return False
-        return True
+        except sqlite3.Error as e:
+            log.exception('failed to update profile "%s" (%d)', p.name, p.id)
+            raise StoreError(str(e)) from e
 
     def get_profiles(self) -> list[ExportProfile]:
+        try:
+            return self.read_profiles()
+        except (sqlite3.Error, ValueError) as e:
+            log.exception("failed to read profiles from %s", self.db_path)
+            raise StoreError(str(e)) from e
+
+    def read_profiles(self) -> list[ExportProfile]:
         with connection(self.db_path) as db:
             rows = db.execute(
                 f"SELECT id, {PROFILE_COLUMNS} FROM export_profile ORDER BY name;"
@@ -457,13 +467,11 @@ class Store:
 
             return profiles
 
-    def delete_profile(self, p: ExportProfile) -> bool:
+    def delete_profile(self, p: ExportProfile) -> None:
         try:
             with connection(self.db_path) as db:
                 db.execute("DELETE FROM export_format WHERE profile_id = ?;", (p.id,))
                 db.execute("DELETE FROM export_profile WHERE id = ?;", (p.id,))
-        except sqlite3.Error:
-            log.error(f"failed to delete profile {p.id}")
-            return False
-
-        return True
+        except sqlite3.Error as e:
+            log.exception('failed to delete profile "%s" (%d)', p.name, p.id)
+            raise StoreError(str(e)) from e

@@ -1,3 +1,4 @@
+import logging
 from itertools import chain, count
 from pathlib import Path
 from typing import Any
@@ -26,11 +27,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tracey import APP_NAME, APP_VERSION, theme
+from tracey import APP_NAME, APP_VERSION, log_ui, theme
 from tracey.export_ui import ExportPage
+from tracey.log_ui import LogDialog
 from tracey.settings_ui import SettingsDialog
-from tracey.store import ExportProfile, Store
-from tracey.widgets import button, label
+from tracey.store import ExportProfile, Store, StoreError
+from tracey.theme import set_role
+from tracey.widgets import ClickLabel, button, label
 
 
 class MainWindow(QMainWindow):
@@ -40,7 +43,10 @@ class MainWindow(QMainWindow):
         self.profiles: list[ExportProfile] = []
         self.profile = ExportProfile()
         self.message = ""
+        self.message_is_error = False
         self.loading = False
+        self.log_dialog: LogDialog | None = None
+        self.unseen_problems = sum(1 for e in log_ui.buffer.entries() if e.is_problem())
 
         self.setWindowTitle(APP_NAME)
         self.resize(1360, 860)
@@ -49,6 +55,9 @@ class MainWindow(QMainWindow):
 
         self.page = ExportPage(self.edit, lambda: self.profile, lambda: self.profiles)
         self.page.changed.connect(self.refresh)
+        self.page.show_log.connect(lambda: self.open_log(problems=True))
+        log_ui.buffer.added.connect(self.on_log_added)
+        log_ui.buffer.cleared.connect(self.on_log_cleared)
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -135,10 +144,21 @@ class MainWindow(QMainWindow):
         return divider
 
     def build_footer(self) -> QFrame:
-        self.status = label("", "muted")
+        self.status = ClickLabel()
+        self.status.setProperty("role", "muted")
+        self.status.set_clickable(True)
         self.status.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
+        self.status.clicked.connect(
+            lambda: self.open_log(problems=self.status.property("role") == "error")
+        )
+
+        self.log_badge = ClickLabel()
+        self.log_badge.setProperty("role", "logbadge")
+        self.log_badge.set_clickable(True)
+        self.log_badge.setToolTip("Problems were logged, click to see them")
+        self.log_badge.clicked.connect(lambda: self.open_log(problems=True))
         self.overall = QProgressBar()
         self.overall.setRange(0, 100)
         self.overall.setFixedWidth(280)
@@ -153,6 +173,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(16, 8, 16, 8)
         layout.setSpacing(12)
+        layout.addWidget(self.log_badge)
         layout.addWidget(self.status, 1)
         layout.addWidget(self.overall)
         layout.addWidget(self.overall_label)
@@ -172,7 +193,12 @@ class MainWindow(QMainWindow):
         self.cancel_button.setVisible(running)
         self.cancel_button.setEnabled(not page.cancelling)
         self.settings_button.setEnabled(not running)
-        self.status.setText(self.message or page.status())
+        text = self.message or page.status()
+        error = self.message_is_error if self.message else page.has_failures()
+        set_role(self.status, "error" if error else "muted")
+        self.status.setText(text)
+        self.status.setToolTip(f"{text}\n\nClick to show the log")
+        self.update_log_badge()
         progress = page.progress()
         self.overall.setValue(progress)
         self.overall_label.setText(f"{progress}%")
@@ -203,7 +229,11 @@ class MainWindow(QMainWindow):
         self.profile_combo.setCurrentIndex(index)
 
     def fill_profiles(self) -> None:
-        self.profiles = self.store.get_profiles()
+        try:
+            self.profiles = self.store.get_profiles()
+        except StoreError as e:
+            self.profiles = []
+            self.show_error(f"Could not load profiles from {self.store.db_path}: {e}")
         self.profile_combo.clear()
         for p in self.profiles:
             self.profile_combo.addItem(p.name)
@@ -241,11 +271,13 @@ class MainWindow(QMainWindow):
             self.save_profile_as()
             return
 
-        if not self.store.update_profile(p):
-            self.show_message("Failed to save profile")
+        try:
+            self.store.update_profile(p)
+        except StoreError as e:
+            self.show_error(f'Could not save "{p.name}": {e}')
             return
 
-        self.message = f'Saved "{p.name}"'
+        self.note(f'Saved "{p.name}"')
         self.reload_profiles(p.id)
 
     def save_profile_as(self) -> None:
@@ -256,12 +288,13 @@ class MainWindow(QMainWindow):
         p = self.profile.copy()
         p.id = 0
         p.name = name
-        created = self.store.create_profile(p)
-        if created == 0:
-            self.show_message("Failed to save profile")
+        try:
+            created = self.store.create_profile(p)
+        except StoreError as e:
+            self.show_error(f'Could not save "{name}": {e}')
             return
 
-        self.message = f'Saved "{name}"'
+        self.note(f'Saved "{name}"')
         self.reload_profiles(created)
 
     def duplicate_profile(self) -> None:
@@ -277,12 +310,13 @@ class MainWindow(QMainWindow):
         p = saved.copy()
         p.id = 0
         p.name = next(n for n in names if n not in taken)
-        created = self.store.create_profile(p)
-        if created == 0:
-            self.show_message("Failed to duplicate profile")
+        try:
+            created = self.store.create_profile(p)
+        except StoreError as e:
+            self.show_error(f'Could not duplicate "{saved.name}": {e}')
             return
 
-        self.message = f'Duplicated as "{p.name}"'
+        self.note(f'Duplicated as "{p.name}"')
         self.reload_profiles(created)
 
     def rename_profile(self) -> None:
@@ -295,24 +329,31 @@ class MainWindow(QMainWindow):
             return
 
         # rename only the stored profile, unsaved edits stay unsaved
+        old_name = saved.name
         saved.name = name
-        if not self.store.update_profile(saved):
-            self.show_message("Failed to rename profile")
+        try:
+            self.store.update_profile(saved)
+        except StoreError as e:
+            saved.name = old_name
+            self.show_error(f'Could not rename "{old_name}": {e}')
             return
 
         p.name = name
-        self.message = f'Renamed to "{name}"'
+        self.note(f'Renamed to "{name}"')
         self.fill_profiles()
         self.sync_combo()
         self.page.refresh_sources()  # the file rows show the new name
 
     def delete_profile(self) -> None:
         p = self.profile
-        if p.id != 0 and not self.store.delete_profile(p):
-            self.show_message("Failed to delete profile")
-            return
+        if p.id != 0:
+            try:
+                self.store.delete_profile(p)
+            except StoreError as e:
+                self.show_error(f'Could not delete "{p.name}": {e}')
+                return
 
-        self.message = f'Deleted "{p.name}"'
+        self.note(f'Deleted "{p.name}"')
         self.reload_profiles(0)
 
     def open_settings(self) -> None:
@@ -325,12 +366,44 @@ class MainWindow(QMainWindow):
 
         self.store = dialog.store
         self.page.forget_saved_profiles()
-        self.message = f"Using database {self.store.db_path}"
+        self.note(f"Using database {self.store.db_path}")
         self.reload_profiles(0)
 
-    def show_message(self, message: str) -> None:
+    def note(self, message: str) -> None:
         self.message = message
+        self.message_is_error = False
+
+    def show_error(self, message: str) -> None:
+        self.message = message
+        self.message_is_error = True
         self.refresh()
+
+    # --- log -----------------------------------------------------------------
+
+    def open_log(self, problems: bool = False) -> None:
+        if self.log_dialog is None:
+            self.log_dialog = LogDialog(self)
+        self.unseen_problems = 0
+        self.update_log_badge()
+        self.log_dialog.present(problems)
+
+    def on_log_added(self, entry: log_ui.Entry) -> None:
+        if entry.level >= logging.CRITICAL:
+            self.show_error(f"Unexpected error: {entry.message}")
+        if not entry.is_problem():
+            return
+        if self.log_dialog is None or not self.log_dialog.isVisible():
+            self.unseen_problems += 1
+        self.update_log_badge()
+
+    def on_log_cleared(self) -> None:
+        self.unseen_problems = 0
+        self.update_log_badge()
+
+    def update_log_badge(self) -> None:
+        count = self.unseen_problems
+        self.log_badge.setText(f"{count} problem{'s' * (count != 1)}")
+        self.log_badge.setVisible(count > 0)
 
     # --- window --------------------------------------------------------------
 

@@ -26,6 +26,7 @@ DARK = {
     "accent-soft": "rgba(99, 102, 241, 0.16)",
     "on-accent": "#ffffff",
     "success": "#34c38f",
+    "warning": "#e8a94a",
     "danger": "#f0616d",
     "danger-soft": "rgba(240, 97, 109, 0.14)",
     "track": "rgba(255, 255, 255, 0.07)",
@@ -48,6 +49,7 @@ LIGHT = {
     "accent-soft": "rgba(81, 69, 229, 0.10)",
     "on-accent": "#ffffff",
     "success": "#1f9d6b",
+    "warning": "#b7791f",
     "danger": "#d93f4c",
     "danger-soft": "rgba(217, 63, 76, 0.10)",
     "track": "rgba(15, 23, 42, 0.07)",
@@ -159,6 +161,10 @@ QLabel[role="success"] { color: @success; }
 QLabel[selectable="true"], QLabel[selectable="false"] { border-radius: 6px; padding: 2px 6px; }
 QLabel[selectable="true"]:hover { background: @hover; }
 QLabel[selected="true"] { background: @accent-soft; color: @accent-hover; font-weight: 600; }
+QLabel[clickable="true"]:hover { text-decoration: underline; }
+QLabel[role="logbadge"] { background: @danger-soft; color: @danger; border-radius: 8px; padding: 1px 9px; font-size: 11px; font-weight: 600; }
+QLabel[role="logbadge"]:hover { background: @danger; color: @on-accent; text-decoration: none; }
+QTextEdit[role="log"] { background: @raised; color: @text; border: 1px solid @border; border-radius: 8px; padding: 6px; selection-background-color: @accent; selection-color: @on-accent; }
 
 /* layout chrome */
 QFrame[role="topbar"] { background: @surface; border-bottom: 1px solid @border; }

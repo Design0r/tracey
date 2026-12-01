@@ -1,4 +1,5 @@
 import logging
+import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -127,8 +128,13 @@ def init() -> None:
 
 def error_message(error: Exception) -> str:
     if isinstance(error, pyvips.Error):
-        return (error.detail or error.message).strip()
-    return str(error)
+        text = (error.detail or error.message).strip()
+        return re.sub(r"^Vips\w*: ", "", text, flags=re.MULTILINE)
+    if isinstance(error, OSError) and error.strerror:
+        if error.filename:
+            return f"{error.strerror}: {error.filename}"
+        return error.strerror
+    return str(error) or type(error).__name__
 
 
 def format_max(image: pyvips.Image) -> float:
@@ -799,7 +805,11 @@ def execute_jobs(
             mask = masks.get(file) if masks else None
             shadow = shadows.get(file) if shadows else None
             name = names.get(file, "") if names else ""
-            export_file(profile, output_dir, result, mask, cancelled, shadow, name)
+            try:
+                export_file(profile, output_dir, result, mask, cancelled, shadow, name)
+            except Exception as e:
+                log.exception("unexpected error while exporting %s", file)
+                result.error = f"unexpected error: {error_message(e)}"
 
         if result.error:
             log.warning("failed to export %s: %s", file, result.error)

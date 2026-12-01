@@ -4,7 +4,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from tracey import APP_NAME, APP_VERSION, img, theme
+from tracey import APP_NAME, APP_VERSION, img, log_ui, theme
 from tracey.config import default_database_path, load_config, user_database_path
 from tracey.store import Store
 from tracey.ui import MainWindow
@@ -46,6 +46,7 @@ def main() -> int:
         format="[%(asctime)s][%(name)s][%(levelname)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M",
     )
+    log_ui.install()
     img.init()
 
     app = QApplication(sys.argv)

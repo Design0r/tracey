@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,8 @@ PREVIEWABLE = {
     img.EXTENSIONS[fmt] for fmt in (ImageFormat.TIFF, ImageFormat.JPEG, ImageFormat.PNG)
 }
 EXPORTED = set(img.EXTENSIONS.values())
+
+log = logging.getLogger(__name__)
 
 
 class OverviewError(Exception):
@@ -101,7 +104,12 @@ def draw_tile(painter: QPainter, metrics: QFontMetricsF, tile: Tile, slot: int) 
     box = tile_box(slot)
     try:
         image = thumbnail(tile.image)
-    except pyvips.Error:
+    except pyvips.Error as e:
+        log.warning(
+            "cannot draw %s in the overview: %s",
+            tile.image,
+            img.error_message(e),
+        )
         image = None
     if image is not None and not image.isNull():
         painter.drawImage(fitted((image.width(), image.height()), box), image)
@@ -121,6 +129,12 @@ def write_overview(path: Path, tiles: Sequence[Tile]) -> None:
     )
     writer.setTitle(path.stem)
     writer.setCreator(APP_NAME)
+
+    try:
+        with path.open("ab"):
+            pass
+    except OSError as e:
+        raise OverviewError(f"cannot write {path}: {e.strerror or e}") from e
 
     painter = QPainter()
     if not painter.begin(writer):

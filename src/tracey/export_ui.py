@@ -204,6 +204,7 @@ class ExportPage(QWidget):
     """
 
     changed = Signal()
+    show_log = Signal()
     trace_changed = Signal(object)  # the TraceFields edited, None for a new profile
 
     def __init__(
@@ -287,6 +288,7 @@ class ExportPage(QWidget):
         self.source_list = FileTable(
             "Drop images or folders onto the window, or browse for them."
         )
+        self.source_list.failure_clicked.connect(self.show_log)
 
         panel, layout = card()
         panel.setMinimumWidth(320)
@@ -1425,6 +1427,14 @@ class ExportPage(QWidget):
         self.overviews[path] = error
         self.refresh()
 
+    def failed(self) -> list[Path]:
+        return [s for s in self.sources if (r := self.results.get(s)) and r.error]
+
+    def has_failures(self) -> bool:
+        if self.running():
+            return False
+        return bool(self.failed()) or any(self.overviews.values())
+
     def overview_status(self) -> str:
         return "".join(
             f", {path.name} failed: {error}" if error else f", {path.name} written"
@@ -1454,13 +1464,19 @@ class ExportPage(QWidget):
             current = min(sum(1 for s in self.queue if s in self.results) + 1, total)
             return f"{verb} {current} of {total} — {self.queue[current - 1].name}"
         exported = len(self.done())
-        failed = sum(1 for s in self.sources if s in self.results) - exported
+        failures = self.failed()
+        failed = len(failures)
         if exported or failed:
             waiting = len(self.sources) - exported - failed
             verb = "Cancelled" if self.cancelled else "Finished"
+            reason = (
+                f" ({failures[0].name}: {self.results[failures[0]].error})"
+                if failed == 1
+                else ""
+            )
             return (
                 f"{verb}: {exported} of {len(self.sources)} exported"
-                + (f", {failed} failed" if failed else "")
+                + (f", {failed} failed{reason}" if failed else "")
                 + (f", {waiting} waiting" if waiting else "")
                 + self.overview_status()
             )

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -6,6 +7,8 @@ from PySide6.QtCore import QObject, QThread, Signal
 from tracey.img import ExportResult, execute_jobs
 from tracey.overview import OverviewError, tiles_for, write_overview
 from tracey.store import ExportProfile
+
+log = logging.getLogger(__name__)
 
 
 class ExportWorker(QThread):
@@ -59,6 +62,11 @@ class ExportWorker(QThread):
             try:
                 write_overview(path, tiles)
             except OverviewError as e:
+                log.warning("failed to write overview %s: %s", path, e)
                 self.overview_written.emit(path, str(e))
+            except Exception as e:
+                log.exception("unexpected error while writing overview %s", path)
+                self.overview_written.emit(path, f"unexpected error: {e}")
             else:
+                log.info("wrote overview %s", path)
                 self.overview_written.emit(path, "")
