@@ -452,7 +452,11 @@ def show_result(status: ClickLabel, result: img.ExportResult | None) -> None:
         set_role(status, "error")
     else:
         status.setText("Done")
-        status.setToolTip("\n".join(str(o) for o in result.outputs))
+        status.setToolTip(
+            "\n".join(str(o) for o in result.outputs)
+            or "Nothing exported, the profile has no export formats; only the"
+            " extras ran"
+        )
         set_role(status, "success")
 
 

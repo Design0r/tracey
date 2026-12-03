@@ -55,6 +55,8 @@ class Tile:
 
 def tile_for(source: Path, outputs: Sequence[Path]) -> Tile | None:
     exports = [o for o in outputs if o.suffix in EXPORTED]
+    if not outputs:
+        return Tile(source.name, source)
     if not exports:
         return None
     image = next((o for o in exports if o.suffix in PREVIEWABLE), source)

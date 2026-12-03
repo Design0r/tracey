@@ -800,7 +800,8 @@ def execute_jobs(
         if directory_error:
             result.error = directory_error
         elif not profile.formats:
-            result.error = "profile has no export formats"
+            if not profile.overview_enabled:
+                result.error = "profile has no export formats"
         else:
             mask = masks.get(file) if masks else None
             shadow = shadows.get(file) if shadows else None
@@ -813,8 +814,10 @@ def execute_jobs(
 
         if result.error:
             log.warning("failed to export %s: %s", file, result.error)
-        else:
+        elif result.outputs:
             log.info("exported %s", file)
+        else:
+            log.info("queued %s for the extras only, no export formats", file)
 
         if progress and not progress(result):
             break

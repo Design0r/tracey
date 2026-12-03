@@ -59,7 +59,9 @@ from tracey.widgets import (
 
 MAX_PIXELS = 1_000_000
 MAX_DPI = 100_000
-RUN_HINT = "Add source files, an export format and an output folder first"
+RUN_HINT = (
+    "Add source files, an export format or the overview PDF, and an output folder first"
+)
 DONE_HINT = "Every file is exported already, requeue them to export them again"
 CURRENT_PROFILE = "Current profile"
 OWN_SETTINGS = "Own settings"
@@ -693,7 +695,8 @@ class ExportPage(QWidget):
             "After each batch, lays out every exported file on A4 pages, three"
             " by three with its file name below, and saves the PDF in the output"
             " folder. Each profile gets one PDF, profiles whose PDF names come out"
-            " the same share one.",
+            " the same share one. A profile without export formats runs only the"
+            " extras: it exports nothing and lays out the source files as they are.",
             "muted",
         )
         hint.setWordWrap(True)
@@ -1336,12 +1339,15 @@ class ExportPage(QWidget):
     def running(self) -> bool:
         return self.worker is not None
 
+    def runs_anything(self, p: ExportProfile) -> bool:
+        return bool(p.formats) or p.overview_enabled
+
     def can_run(self) -> bool:
         pending = self.pending()
         return (
             not self.running()
             and bool(pending)
-            and all(self.profile_for(s).formats for s in pending)
+            and all(self.runs_anything(self.profile_for(s)) for s in pending)
             and bool(self.output_dir)
             and not self.collisions.intersection(pending)
         )
@@ -1463,7 +1469,13 @@ class ExportPage(QWidget):
             total = len(self.queue)
             current = min(sum(1 for s in self.queue if s in self.results) + 1, total)
             return f"{verb} {current} of {total} — {self.queue[current - 1].name}"
-        exported = len(self.done())
+        done = self.done()
+        exported = len(done)
+        noun = (
+            "exported"
+            if not done or any(self.results[s].outputs for s in done)
+            else "processed"
+        )
         failures = self.failed()
         failed = len(failures)
         if exported or failed:
@@ -1475,7 +1487,7 @@ class ExportPage(QWidget):
                 else ""
             )
             return (
-                f"{verb}: {exported} of {len(self.sources)} exported"
+                f"{verb}: {exported} of {len(self.sources)} {noun}"
                 + (f", {failed} failed{reason}" if failed else "")
                 + (f", {waiting} waiting" if waiting else "")
                 + self.overview_status()
