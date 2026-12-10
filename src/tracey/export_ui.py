@@ -1,3 +1,5 @@
+import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +59,8 @@ from tracey.widgets import (
     spin_box,
 )
 
+log = logging.getLogger(__name__)
+
 MAX_PIXELS = 1_000_000
 MAX_DPI = 100_000
 RUN_HINT = (
@@ -77,6 +81,24 @@ OVERVIEW_HINT = (
     " for all sets one value for the whole batch. Counters number the PDFs."
 )
 COLLISION_HINT = "Some files would be written under the same name, rename one of them"
+# name endings that mark a file as the mask or shadow of the file named without
+# them, e.g. photo_shadow.tif or photo-Schatten.tif for photo.tif
+COMPANION_SUFFIXES = {
+    "mask": ("mask", "maske", "alpha", "matte"),
+    "shadow": ("shadow", "schatten"),
+}
+COMPANION_NAMES = {
+    kind: re.compile(rf"^(.+?)[ ._-]+(?:{'|'.join(suffixes)})$", re.IGNORECASE)
+    for kind, suffixes in COMPANION_SUFFIXES.items()
+}
+
+
+def companion_of(path: Path) -> tuple[str, str] | None:
+    """The kind of companion `path` is named as and the stem of its source."""
+    for kind, pattern in COMPANION_NAMES.items():
+        if match := pattern.match(path.stem):
+            return kind, match.group(1)
+    return None
 
 
 def input_signature(
@@ -207,6 +229,7 @@ class ExportPage(QWidget):
 
     changed = Signal()
     show_log = Signal()
+    notice = Signal(str)  # something the status line should say
     trace_changed = Signal(object)  # the TraceFields edited, None for a new profile
 
     def __init__(
@@ -809,6 +832,12 @@ class ExportPage(QWidget):
         """Whether a file without a shadow fails; grading to K works without one."""
         return p.shadow_enabled and not p.shadow_grade_k
 
+    def uses_companion(self, kind: str, p: ExportProfile) -> bool:
+        return self.uses_mask_files(p) if kind == "mask" else self.uses_shadows(p)
+
+    def companions(self, kind: str) -> dict[Path, Path]:
+        return self.masks if kind == "mask" else self.shadows
+
     def profile_for(self, source: Path) -> ExportProfile:
         """The profile `source` exports with.
 
@@ -911,6 +940,7 @@ class ExportPage(QWidget):
         if self.running():
             return
         used = {*self.masks.values(), *self.shadows.values()}
+        added: list[Path] = []
         for path in image_files(paths):
             if path in self.sources or path in used:
                 continue
@@ -918,7 +948,58 @@ class ExportPage(QWidget):
                 self.output_dir = str(path.parent / "export")
                 self.output_field.set_text(self.output_dir)
             self.sources.append(path)
+            added.append(path)
+        paired = self.pair_companions(added)
         self.refresh_sources()
+        if paired:
+            text = " and ".join(
+                f"{n} {kind}{'s' * (n != 1)}" for kind, n in paired.items() if n
+            )
+            self.notice.emit(f"Paired {text} by file name")
+
+    def pair_companions(self, added: list[Path]) -> dict[str, int]:
+        """Moves files named like the mask or shadow of another file, such as
+        photo_shadow.tif for photo.tif, into that file's slot, when one of the two
+        is among `added`. Only slots the file's profile shows are filled, the
+        other files stay sources."""
+        new = set(added)
+        paired = dict.fromkeys(COMPANIONS, 0)
+        for file in list(self.sources):
+            match = companion_of(file)
+            if match is None or file not in self.sources:
+                continue
+            kind, stem = match
+            found = self.companions(kind)
+            base = self.companion_base(file, kind, stem, found)
+            if base is None or not {file, base} & new:
+                continue
+            found[base] = file
+            self.forget(file)
+            self.results.pop(base, None)
+            paired[kind] += 1
+            log.info("paired %s as the %s of %s", file.name, kind, base.name)
+        return paired
+
+    def companion_base(
+        self, file: Path, kind: str, stem: str, found: dict[Path, Path]
+    ) -> Path | None:
+        """The source `file` is the `kind` of: named `stem` and still without
+        one, in the same folder or else the only one of that name."""
+        key = stem.casefold()
+        candidates = [
+            s
+            for s in self.sources
+            if s != file
+            and s.stem.casefold() == key
+            and s not in found
+            and self.uses_companion(kind, self.profile_for(s))
+        ]
+        near = [s for s in candidates if s.parent == file.parent]
+        if len(near) == 1:
+            return near[0]
+        if not near and len(candidates) == 1:
+            return candidates[0]
+        return None
 
     def browse_sources(self) -> None:
         names, _ = QFileDialog.getOpenFileNames(

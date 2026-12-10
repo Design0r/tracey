@@ -3,7 +3,7 @@ from itertools import chain, count
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt
 from PySide6.QtGui import (
     QCloseEvent,
     QDragEnterEvent,
@@ -20,8 +20,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QProgressBar,
     QSizePolicy,
+    QStackedWidget,
+    QTabBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -35,13 +38,27 @@ from tracey.store import ExportProfile, Store, StoreError
 from tracey.theme import set_role
 from tracey.widgets import ClickLabel, button, label
 
+SCENE_NAME = "Scene"
+OTHER_RUNNING_HINT = "Another scene is exporting, wait for it to finish first"
+
+
+class Scene:
+    """A tab of the window: its own files, profile and batch on an ExportPage."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.profile = ExportProfile()
+        self.page: ExportPage
+
 
 class MainWindow(QMainWindow):
     def __init__(self, store: Store):
         super().__init__()
         self.store = store
         self.profiles: list[ExportProfile] = []
-        self.profile = ExportProfile()
+        self.scenes: list[Scene] = []
+        self.scene: Scene | None = None
+        self.scene_count = 0
         self.message = ""
         self.message_is_error = False
         self.loading = False
@@ -52,17 +69,15 @@ class MainWindow(QMainWindow):
         self.resize(1360, 860)
         self.setAcceptDrops(True)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.close)
-
-        self.page = ExportPage(self.edit, lambda: self.profile, lambda: self.profiles)
-        self.page.changed.connect(self.refresh)
-        self.page.show_log.connect(lambda: self.open_log(problems=True))
+        QShortcut(QKeySequence.StandardKey.AddTab, self, self.new_scene)
         log_ui.buffer.added.connect(self.on_log_added)
         log_ui.buffer.cleared.connect(self.on_log_cleared)
 
+        self.stack = QStackedWidget()
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(16, 16, 16, 16)
-        content_layout.addWidget(self.page, 1)
+        content_layout.addWidget(self.stack, 1)
 
         root = QWidget()
         root.setObjectName("root")
@@ -70,11 +85,28 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
         root_layout.addWidget(self.build_header())
+        root_layout.addWidget(self.build_scene_bar())
         root_layout.addWidget(content, 1)
         root_layout.addWidget(self.build_footer())
         self.setCentralWidget(root)
 
-        self.reload_profiles(0)
+        self.fill_profiles()
+        self.new_scene()
+
+    @property
+    def page(self) -> ExportPage:
+        assert self.scene is not None
+        return self.scene.page
+
+    @property
+    def profile(self) -> ExportProfile:
+        assert self.scene is not None
+        return self.scene.profile
+
+    @profile.setter
+    def profile(self, profile: ExportProfile) -> None:
+        assert self.scene is not None
+        self.scene.profile = profile
 
     def build_header(self) -> QFrame:
         logo = QLabel()
@@ -112,7 +144,7 @@ class MainWindow(QMainWindow):
         self.settings_button.clicked.connect(self.open_settings)
 
         self.cancel_button = button("Cancel", "danger")
-        self.cancel_button.clicked.connect(self.page.cancel)
+        self.cancel_button.clicked.connect(lambda: self.page.cancel())
         self.run_button = button("Run Batch", "accent")
         self.run_button.clicked.connect(self.run_batch)
 
@@ -142,6 +174,44 @@ class MainWindow(QMainWindow):
         divider.setProperty("role", "separator")
         divider.setFixedSize(1, 24)
         return divider
+
+    def build_scene_bar(self) -> QFrame:
+        self.tabs = QTabBar()
+        self.tabs.setProperty("role", "scenes")
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(False)
+        self.tabs.setMovable(True)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.setToolTip(
+            "Each scene keeps its own files and settings, Run Batch exports the"
+            " open one. Double-click to rename."
+        )
+        self.tabs.currentChanged.connect(self.on_tab_changed)
+        self.tabs.tabMoved.connect(self.on_tab_moved)
+        self.tabs.tabBarDoubleClicked.connect(self.rename_scene)
+        self.tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self.scene_menu)
+
+        add = QToolButton()
+        add.setText("+")
+        add.setProperty("role", "more")
+        shortcut = QKeySequence(QKeySequence.StandardKey.AddTab).toString(
+            QKeySequence.SequenceFormat.NativeText
+        )
+        add.setToolTip(f"New scene, with no files and a fresh profile ({shortcut})")
+        add.clicked.connect(self.new_scene)
+        self.add_scene_button = add
+
+        bar = QFrame()
+        bar.setProperty("role", "scenebar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(16, 10, 16, 0)
+        layout.setSpacing(6)
+        layout.addWidget(self.tabs, 0, Qt.AlignmentFlag.AlignBottom)
+        layout.addWidget(add)
+        layout.addStretch()
+        return bar
 
     def build_footer(self) -> QFrame:
         self.status = ClickLabel()
@@ -181,18 +251,26 @@ class MainWindow(QMainWindow):
 
     # --- batch ---------------------------------------------------------------
 
+    def other_running(self) -> bool:
+        return any(s.page.running() for s in self.scenes if s is not self.scene)
+
     def run_batch(self) -> None:
+        if self.other_running():
+            return
         self.message = ""
         self.page.start()
 
     def refresh(self) -> None:
+        if self.scene is None:
+            return
         page = self.page
         running = page.running()
-        self.run_button.setEnabled(page.can_run())
-        self.run_button.setToolTip(page.run_hint())
+        blocked = not running and self.other_running()
+        self.run_button.setEnabled(page.can_run() and not blocked)
+        self.run_button.setToolTip(OTHER_RUNNING_HINT if blocked else page.run_hint())
         self.cancel_button.setVisible(running)
         self.cancel_button.setEnabled(not page.cancelling)
-        self.settings_button.setEnabled(not running)
+        self.settings_button.setEnabled(not running and not blocked)
         text = self.message or page.status()
         error = self.message_is_error if self.message else page.has_failures()
         set_role(self.status, "error" if error else "muted")
@@ -202,12 +280,150 @@ class MainWindow(QMainWindow):
         progress = page.progress()
         self.overall.setValue(progress)
         self.overall_label.setText(f"{progress}%")
+        self.update_tabs()
+
+    # --- scenes --------------------------------------------------------------
+
+    def new_scene(self) -> None:
+        """Opens a scene set up like a fresh start: no files, the first profile."""
+        self.scene_count += 1
+        scene = Scene(f"{SCENE_NAME} {self.scene_count}")
+        page = ExportPage(
+            lambda field, value: self.edit(scene, field, value),
+            lambda: scene.profile,
+            lambda: self.profiles,
+        )
+        scene.page = page
+        page.changed.connect(self.refresh)
+        page.show_log.connect(lambda: self.open_log(problems=True))
+        page.notice.connect(self.on_notice)
+
+        self.scenes.append(scene)
+        self.stack.addWidget(page)
+        with QSignalBlocker(self.tabs):
+            index = self.tabs.addTab(scene.name)
+            self.tabs.setCurrentIndex(index)
+        self.scene = scene
+        self.stack.setCurrentWidget(page)
+        self.message = ""
+        self.load_profile(self.profiles[0] if self.profiles else ExportProfile())
+        self.update_close_buttons()
+        self.refresh()
+
+    def on_tab_changed(self, index: int) -> None:
+        if 0 <= index < len(self.scenes) and self.scenes[index] is not self.scene:
+            self.activate(self.scenes[index])
+
+    def on_tab_moved(self, source: int, target: int) -> None:
+        self.scenes.insert(target, self.scenes.pop(source))
+
+    def activate(self, scene: Scene) -> None:
+        self.scene = scene
+        self.stack.setCurrentWidget(scene.page)
+        self.message = ""
+        # profiles may have been saved, renamed or deleted in another scene
+        p = scene.profile
+        saved = next((s for s in self.profiles if p.id and s.id == p.id), None)
+        if saved is None:
+            p.id = 0
+        else:
+            p.name = saved.name
+        self.sync_combo()
+        scene.page.refresh_sources()
+        self.refresh()
+
+    def close_scene(self, scene: Scene) -> None:
+        if len(self.scenes) < 2 or scene not in self.scenes:
+            return
+        page = scene.page
+        if page.running():
+            self.show_error(f"{scene.name} is exporting, cancel it before closing it")
+            return
+        if page.sources:
+            count = len(page.sources)
+            answer = QMessageBox.question(
+                self,
+                "Close Scene",
+                f'Close "{scene.name}"? Its {count} file{"s" * (count != 1)} and'
+                " settings are dropped, saved profiles stay.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        index = self.scenes.index(scene)
+        self.scenes.pop(index)
+        self.tabs.removeTab(index)  # shows a neighbour, if it was open
+        self.stack.removeWidget(page)
+        page.stop()
+        page.deleteLater()
+        self.update_close_buttons()
+        self.refresh()
+
+    def rename_scene(self, index: int) -> None:
+        if not 0 <= index < len(self.scenes):
+            return
+        scene = self.scenes[index]
+        name, ok = QInputDialog.getText(
+            self, "Rename Scene", "Scene name", QLineEdit.EchoMode.Normal, scene.name
+        )
+        if ok and name.strip():
+            scene.name = name.strip()
+            self.update_tabs()
+
+    def scene_menu(self, position: QPoint) -> None:
+        index = self.tabs.tabAt(position)
+        if index < 0:
+            return
+        scene = self.scenes[index]
+        menu = QMenu(self)
+        menu.addAction("Rename…", lambda: self.rename_scene(index))
+        close = menu.addAction("Close", lambda: self.close_scene(scene))
+        close.setEnabled(len(self.scenes) > 1 and not scene.page.running())
+        menu.exec(self.tabs.mapToGlobal(position))
+
+    def update_close_buttons(self) -> None:
+        closable = len(self.scenes) > 1
+        side = QTabBar.ButtonPosition.RightSide
+        for index, scene in enumerate(self.scenes):
+            current = self.tabs.tabButton(index, side)
+            if not closable:
+                if current is not None:
+                    self.tabs.setTabButton(index, side, None)
+                    current.deleteLater()
+                continue
+            if current is None:
+                close = QToolButton()
+                close.setText("×")
+                close.setProperty("role", "remove")
+                close.setToolTip("Close the scene")
+                close.clicked.connect(lambda _=False, s=scene: self.close_scene(s))
+                self.tabs.setTabButton(index, side, close)
+
+    def update_tabs(self) -> None:
+        for index, scene in enumerate(self.scenes):
+            page = scene.page
+            text = scene.name
+            if page.running():
+                text += f"  ·  {page.progress()}%"
+            self.tabs.setTabText(index, text)
+            count = len(page.sources)
+            files = f"{count} file{'s' * (count != 1)}" if count else "No files"
+            self.tabs.setTabToolTip(
+                index, f"{scene.name}: {files}, {scene.profile.name}"
+            )
+            button = self.tabs.tabButton(index, QTabBar.ButtonPosition.RightSide)
+            if button is not None:
+                button.setEnabled(not page.running())
+
+    def on_notice(self, message: str) -> None:
+        self.note(message)
+        self.refresh()
 
     # --- profiles ------------------------------------------------------------
 
-    def edit(self, field: str, value: Any) -> None:
+    def edit(self, scene: Scene, field: str, value: Any) -> None:
         if not self.loading:
-            setattr(self.profile, field, value)
+            setattr(scene.profile, field, value)
 
     def load_profile(self, profile: ExportProfile) -> None:
         self.profile = profile.copy()
@@ -365,7 +581,9 @@ class MainWindow(QMainWindow):
             return
 
         self.store = dialog.store
-        self.page.forget_saved_profiles()
+        for scene in self.scenes:
+            scene.page.forget_saved_profiles()
+            scene.profile.id = 0  # ids of the other database
         self.note(f"Using database {self.store.db_path}")
         self.reload_profiles(0)
 
@@ -422,5 +640,6 @@ class MainWindow(QMainWindow):
         self.page.add_dropped(paths)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self.page.stop()
+        for scene in self.scenes:
+            scene.page.stop()
         event.accept()
