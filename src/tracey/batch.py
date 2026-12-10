@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from tracey.img import ExportResult, execute_jobs
+from tracey.img import ExportResult, execute_jobs, export_workers
 from tracey.overview import OverviewError, tiles_for, write_overview
 from tracey.store import ExportProfile
 
@@ -44,6 +44,7 @@ class ExportWorker(QThread):
             self.isInterruptionRequested,
             self.shadows,
             self.names,
+            workers=export_workers(),
         )
         if self.overviews and not self.isInterruptionRequested():
             self.write_overviews(results)

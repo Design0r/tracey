@@ -11,7 +11,7 @@ import numpy as np
 import pyvips
 from potrace import POTRACE_TURNPOLICY_MINORITY, Curve
 from potrace import Path as TracedPath
-from potrace.potrace import findnext, findpath, process_path, xor_path
+from potrace.potrace import findpath, process_path, xor_path
 
 PHOTOSHOP_DATA = "photoshop-data"  # libvips name of the Photoshop resources tag
 PATH_IDS = range(2000, 2998)  # resource ids Photoshop reserves for saved paths
@@ -80,6 +80,21 @@ def load_mask(
     return ~mask if invert else mask
 
 
+def findnext(bm: np.ndarray, y: int) -> tuple[int, int] | None:
+    """The next set pixel of `bm` in potrace's scan order, from row `y` down.
+
+    Like `potrace.potrace.findnext`, which searches the whole bitmap on every
+    call. Rows past `y` are clear once the paths found there are xored out, so
+    the scan resumes where the last path started, as potrace's C code does.
+    """
+    while y >= 0:
+        row = bm[y]
+        if row.any():
+            return y, int(row.argmax())
+        y -= 1
+    return None
+
+
 def trace_mask(
     mask: np.ndarray,
     alphamax: float = 1,
@@ -100,9 +115,10 @@ def trace_mask(
     original = bm.copy()
     height = bm.shape[0]
 
-    # decomposition: findnext scans bottom up, so the row tells how far we are
+    # decomposition: the scan runs bottom up, so the row tells how far we are
     paths: list[Any] = []
-    while (n := findnext(bm)) is not None:
+    y = height - 1
+    while (n := findnext(bm, y)) is not None:
         if cancelled():
             raise InterruptedError
         y, x = n

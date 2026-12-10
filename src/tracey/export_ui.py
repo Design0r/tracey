@@ -249,6 +249,10 @@ class ExportPage(QWidget):
         self.values: dict[Path, dict[str, str]] = {}
         self.shared: dict[str, str] = {}
         self.name_fields: dict[Path, QLineEdit | QLabel] = {}
+        self.row_inputs: list[
+            QWidget
+        ] = []  # the file table's inputs, off while running
+        self.rows_locked = False  # whether row_inputs are off
         self.incomplete: set[Path] = set()
         self.collisions: set[Path] = set()
         self.per_file = False  # off: every file uses the current profile
@@ -1059,6 +1063,15 @@ class ExportPage(QWidget):
         ]
         summary = {key: self.shared_cell(token) for key, token in inputs.items()}
         self.source_list.set_rows(columns, entries, summary)
+        self.row_inputs = [
+            widget
+            for kind in (DropSlot, QComboBox, QLineEdit, QCheckBox)
+            for widget in self.source_list.findChildren(kind)
+        ]
+        self.row_inputs += [row.remove_button for row in self.source_list.rows]
+        self.rows_locked = self.running()
+        for widget in self.row_inputs:
+            widget.setEnabled(not self.rows_locked)
         for row, path in zip(self.source_list.rows, self.sources):
             row.set_result(self.results.get(path))
             if self.per_file and self.assigned.get(path) == OWN:
@@ -1601,16 +1614,10 @@ class ExportPage(QWidget):
         self.clear_button.setEnabled(not running and bool(self.sources))
         self.requeue_button.setEnabled(not running and bool(self.done()))
         self.per_file_switch.setEnabled(not running)
-        for row in self.source_list.rows:
-            row.remove_button.setEnabled(not running)
-        for slot in self.source_list.findChildren(DropSlot):
-            slot.setEnabled(not running)
-        for picker in self.source_list.findChildren(QComboBox):
-            picker.setEnabled(not running)
-        for field in self.source_list.findChildren(QLineEdit):
-            field.setEnabled(not running)
-        for box in self.source_list.findChildren(QCheckBox):
-            box.setEnabled(not running)
+        if running != self.rows_locked:
+            self.rows_locked = running
+            for widget in self.row_inputs:
+                widget.setEnabled(not running)
 
         selected = ImageFormat(max(self.format_combo.currentIndex(), 0))
         self.add_format_button.setEnabled(selected not in self.profile().formats)

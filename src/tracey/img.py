@@ -1,7 +1,11 @@
 import logging
+import os
 import re
 import tempfile
+import threading
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -56,6 +60,7 @@ INTENTS = {
 }
 TIFF_COMPRESSION = {TiffCompression.NONE: "none", TiffCompression.LZW: "lzw"}
 K_RAMP_STEPS = 256  # K-only inks measured to match lightness
+MAX_WORKERS = 4
 LUT_STEPS = 1000  # L* steps the lightness → K table resolves
 
 
@@ -697,6 +702,14 @@ def same_file(a: Path, b: Path) -> bool:
         return False
 
 
+def reads_repeatedly(doc: Document, p: ExportProfile) -> bool:
+    """Whether saving reads the image more than once: for several formats, or
+    once per channel for Photoshop layers. The libvips cache is off, so each
+    read would run the whole pipeline again."""
+    layered_tiff = ImageFormat.TIFF in p.formats and doc.layered()
+    return len(p.formats) > 1 or ImageFormat.PSD in p.formats or layered_tiff
+
+
 def export_file(
     p: ExportProfile,
     output_dir: Path,
@@ -709,7 +722,7 @@ def export_file(
     stem = name or result.source.stem
     try:
         doc = process(result.source, p, mask, cancelled, shadow)
-        if len(p.formats) > 1:
+        if reads_repeatedly(doc, p):
             doc.image = doc.image.copy_memory()
             if doc.shadow is not None:
                 doc.shadow = doc.shadow.copy_memory()
@@ -774,6 +787,12 @@ def execute_profile(
     )
 
 
+def export_workers() -> int:
+    """Files exported at once: half the cores, at most 4, so a batch of large
+    16-bit images (about 200 MB each at 6000 x 4000) stays within memory."""
+    return max(1, min(MAX_WORKERS, (os.cpu_count() or 2) // 2))
+
+
 def execute_jobs(
     jobs: Sequence[tuple[Path, ExportProfile]],
     output_dir: Path,
@@ -782,21 +801,28 @@ def execute_jobs(
     cancelled: Callable[[], bool] = lambda: False,
     shadows: Mapping[Path, Path] | None = None,
     names: Mapping[Path, str] | None = None,
+    workers: int = 1,
 ) -> list[ExportResult]:
-    """Exports every file with the profile it is paired with, in order, under
-    its name in `names` or its own stem."""
-    results: list[ExportResult] = []
+    """Exports every file with the profile it is paired with, under its name in
+    `names` or its own stem, `workers` files at a time.
 
+    Results are reported to `progress` in the order of `jobs`. Once it returns
+    False no further files start; the ones already running finish, or stop at
+    their next check of `cancelled`, and are reported too.
+    """
     directory_error = ""
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         directory_error = f"cannot create {output_dir}: {e.strerror or e}"
 
-    for file, profile in jobs:
-        result = ExportResult(file)
-        results.append(result)
+    stop = threading.Event()
 
+    def stopped() -> bool:
+        return stop.is_set() or cancelled()
+
+    def run(file: Path, profile: ExportProfile) -> ExportResult:
+        result = ExportResult(file)
         if directory_error:
             result.error = directory_error
         elif not profile.formats:
@@ -807,7 +833,7 @@ def execute_jobs(
             shadow = shadows.get(file) if shadows else None
             name = names.get(file, "") if names else ""
             try:
-                export_file(profile, output_dir, result, mask, cancelled, shadow, name)
+                export_file(profile, output_dir, result, mask, stopped, shadow, name)
             except Exception as e:
                 log.exception("unexpected error while exporting %s", file)
                 result.error = f"unexpected error: {error_message(e)}"
@@ -818,8 +844,27 @@ def execute_jobs(
             log.info("exported %s", file)
         else:
             log.info("queued %s for the extras only, no export formats", file)
+        return result
 
-        if progress and not progress(result):
-            break
+    results: list[ExportResult] = []
+    queue = iter(jobs)
+    workers = max(1, workers)
+    with ThreadPoolExecutor(workers, thread_name_prefix="export") as pool:
+        running: deque[Future[ExportResult]] = deque()
+
+        def start_next() -> None:
+            while len(running) < workers and not stopped():
+                job = next(queue, None)
+                if job is None:
+                    return
+                running.append(pool.submit(run, *job))
+
+        start_next()
+        while running:
+            result = running.popleft().result()
+            results.append(result)
+            if progress and not progress(result):
+                stop.set()
+            start_next()
 
     return results

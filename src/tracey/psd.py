@@ -1,7 +1,9 @@
+import os
 import struct
 import sys
 import zlib
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -21,6 +23,8 @@ FLAG_PROTECT_TRANSPARENCY = 0x01
 FLAG_PS5 = 0x08
 COMPRESSION_RAW = 0
 COMPRESSION_ZIP = 2
+ZIP_LEVEL = 6
+MAX_CHANNEL_THREADS = 4  # each holds a raw channel, 48 MB at 6000 x 4000 16-bit
 
 RESOURCE_RESOLUTION = 1005
 RESOURCE_ICC = 1039
@@ -103,15 +107,20 @@ def plane(image: pyvips.Image, band: int, invert: bool, encoder: Encoder) -> byt
     return data
 
 
-def channels(image: pyvips.Image, encoder: Encoder) -> list[tuple[int, bytes]]:
+def channels(image: pyvips.Image) -> list[tuple[int, int, bool]]:
+    """The layer channels of `image` as (channel id, band, inverted)."""
     cmyk = mode(image) == MODE_CMYK
     bands = color_bands(image)
-    result: list[tuple[int, bytes]] = []
+    result: list[tuple[int, int, bool]] = []
     if image.hasalpha():
-        result.append((-1, plane(image, bands, False, encoder)))
-    for band in range(bands):
-        result.append((band, plane(image, band, cmyk, encoder)))
+        result.append((-1, bands, False))
+    result.extend((band, band, cmyk) for band in range(bands))
     return result
+
+
+def compressed(image: pyvips.Image, band: int, invert: bool, encoder: Encoder) -> bytes:
+    raw = plane(image, band, invert, encoder)
+    return encoder.pack("H", COMPRESSION_ZIP) + zlib.compress(raw, ZIP_LEVEL)
 
 
 def pascal_name(name: str) -> bytes:
@@ -123,12 +132,20 @@ def layer_info(layers: list[Layer], transparent: bool, encoder: Encoder) -> byte
     records: list[bytes] = []
     data: list[bytes] = []
 
+    # libvips and zlib let go of the GIL, so the channels encode side by side
+    tasks = [(layer.image, *ch) for layer in layers for ch in channels(layer.image)]
+
+    def encode(task: tuple[pyvips.Image, int, int, bool]) -> bytes:
+        image, _, band, invert = task
+        return compressed(image, band, invert, encoder)
+
+    threads = max(1, min(len(tasks), MAX_CHANNEL_THREADS, os.cpu_count() or 1))
+    with ThreadPoolExecutor(threads, thread_name_prefix="channel") as pool:
+        chunks = iter(list(pool.map(encode, tasks)))
+
     for layer in layers:
         image = layer.image
-        encoded = [
-            (channel_id, encoder.pack("H", COMPRESSION_ZIP) + zlib.compress(raw, 6))
-            for channel_id, raw in channels(image, encoder)
-        ]
+        encoded = [(channel_id, next(chunks)) for channel_id, _, _ in channels(image)]
         flags = FLAG_PS5 | (FLAG_PROTECT_TRANSPARENCY if layer.background else 0)
         extra = (
             encoder.pack("I", 0)

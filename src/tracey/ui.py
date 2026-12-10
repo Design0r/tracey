@@ -49,6 +49,7 @@ class Scene:
         self.name = name
         self.profile = ExportProfile()
         self.page: ExportPage
+        self.profiles_seen = -1  # MainWindow.profiles_version its rows show
 
 
 class MainWindow(QMainWindow):
@@ -59,6 +60,7 @@ class MainWindow(QMainWindow):
         self.scenes: list[Scene] = []
         self.scene: Scene | None = None
         self.scene_count = 0
+        self.profiles_version = 0  # goes up whenever the saved profiles are read
         self.message = ""
         self.message_is_error = False
         self.loading = False
@@ -298,6 +300,7 @@ class MainWindow(QMainWindow):
         page.show_log.connect(lambda: self.open_log(problems=True))
         page.notice.connect(self.on_notice)
 
+        scene.profiles_seen = self.profiles_version  # its rows are built below
         self.scenes.append(scene)
         self.stack.addWidget(page)
         with QSignalBlocker(self.tabs):
@@ -322,6 +325,9 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(scene.page)
         self.message = ""
         # profiles may have been saved, renamed or deleted in another scene
+        if scene.profiles_seen != self.profiles_version:
+            scene.profiles_seen = self.profiles_version
+            scene.page.refresh_sources()
         p = scene.profile
         saved = next((s for s in self.profiles if p.id and s.id == p.id), None)
         if saved is None:
@@ -329,7 +335,6 @@ class MainWindow(QMainWindow):
         else:
             p.name = saved.name
         self.sync_combo()
-        scene.page.refresh_sources()
         self.refresh()
 
     def close_scene(self, scene: Scene) -> None:
@@ -450,6 +455,10 @@ class MainWindow(QMainWindow):
         except StoreError as e:
             self.profiles = []
             self.show_error(f"Could not load profiles from {self.store.db_path}: {e}")
+        # the open scene shows them right away, the others when they are opened
+        self.profiles_version += 1
+        if self.scene is not None:
+            self.scene.profiles_seen = self.profiles_version
         self.profile_combo.clear()
         for p in self.profiles:
             self.profile_combo.addItem(p.name)
