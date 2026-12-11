@@ -45,7 +45,7 @@ class Entry:
         return logging.getLevelName(self.level)
 
     def is_problem(self) -> bool:
-        return self.level >= logging.WARNING
+        return self.level >= logging.ERROR
 
     def plain(self) -> str:
         line = (

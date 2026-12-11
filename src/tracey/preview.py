@@ -66,7 +66,7 @@ def display_image(source: Path, mask: Path | None) -> QImage:
     `mask` is the source itself to show its alpha channel.
     """
     path = mask or source
-    image = pyvips.Image.thumbnail(str(path), DISPLAY_SIZE, size="down")
+    image = img.open_thumbnail(path, DISPLAY_SIZE, size="down")
     if mask is None:
         image = image.colourspace("srgb")
         if not image.hasalpha():
@@ -123,7 +123,7 @@ class TraceJob(QThread):
         try:
             image = self.image
             if image is None:
-                image = pyvips.Image.new_from_file(str(self.source)).autorot()
+                image = img.open_image(self.source)
                 if self.profile.path_source == PathSource.ALPHA:
                     image = image.copy_memory()  # traced again on the next edit
                 self.image = image
@@ -503,7 +503,7 @@ class PathPreview(QDialog):
     def source_size(self, source: Path) -> tuple[int, int]:
         if source not in self.sizes:
             try:
-                image = pyvips.Image.new_from_file(str(source)).autorot()
+                image = img.open_image(source)
                 self.sizes[source] = (image.width, image.height)
             except pyvips.Error:
                 self.sizes[source] = (1, 1)

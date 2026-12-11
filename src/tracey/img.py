@@ -1,3 +1,4 @@
+import functools
 import logging
 import os
 import re
@@ -127,8 +128,50 @@ class Document:
         return []
 
 
+class RepeatFilter(logging.Filter):
+    def __init__(self, limit: int = 1000):
+        super().__init__()
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.seen: set[str] = set()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        with self.lock:
+            if message in self.seen:
+                return False
+            if len(self.seen) >= self.limit:
+                self.seen.clear()
+            self.seen.add(message)
+        return True
+
+
 def init() -> None:
     pyvips.cache_set_max(0)
+    logging.getLogger("pyvips").addFilter(RepeatFilter())
+
+
+@functools.cache
+def accepts_unlimited(loader: str) -> bool:
+    return "unlimited" in pyvips.Introspect.get(loader).optional_input
+
+
+def unlimited(path: Path) -> bool:
+    loader = pyvips.vips_lib.vips_foreign_find_load(str(path).encode())
+    pyvips.vips_lib.vips_error_clear()
+    if loader == pyvips.ffi.NULL:
+        return False
+    return accepts_unlimited(pyvips.ffi.string(loader).decode())
+
+
+def open_image(path: Path) -> pyvips.Image:
+    options = {"unlimited": True} if unlimited(path) else {}
+    return pyvips.Image.new_from_file(str(path), **options).autorot()
+
+
+def open_thumbnail(path: Path, width: int, **options: Any) -> pyvips.Image:
+    name = f"{path}[unlimited]" if unlimited(path) else str(path)
+    return pyvips.Image.thumbnail(name, width, **options)
 
 
 def error_message(error: Exception) -> str:
@@ -407,7 +450,7 @@ def load_coverage(
     The file's alpha channel if it has one, otherwise its brightness, or its
     darkness with `dark`. Stretched to the size of `image`.
     """
-    file = pyvips.Image.new_from_file(str(path)).autorot()
+    file = open_image(path)
     paths.check_aspect(image, file, kind)
     if file.hasalpha():
         coverage = file.extract_band(file.bands - 1)
@@ -579,7 +622,7 @@ def path_stage(
     if p.path_source == PathSource.MASK_FILE:
         if mask is None:
             raise ExportError("no mask file found for this image")
-        mask_image = pyvips.Image.new_from_file(str(mask)).autorot()
+        mask_image = open_image(mask)
         paths.check_aspect(image, mask_image)
     else:
         if not image.hasalpha():
@@ -603,7 +646,7 @@ def process(
         raise ExportError("no shadow file found for this image")
     if p.shadow_enabled and p.shadow_grade_k and mask is None:
         raise ExportError("no mask file found for this image")
-    image = pyvips.Image.new_from_file(str(source)).autorot()
+    image = open_image(source)
 
     # keep the source's saved paths, its other Photoshop resources describe its
     # layers and resolution, not ours

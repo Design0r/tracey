@@ -71,9 +71,7 @@ def tiles_for(
 
 
 def thumbnail(path: Path) -> QImage:
-    image = pyvips.Image.thumbnail(
-        str(path), THUMBNAIL_SIZE, size="down", export_profile="srgb"
-    )
+    image = img.open_thumbnail(path, THUMBNAIL_SIZE, size="down", export_profile="srgb")
     image = image.colourspace("srgb")
     if image.hasalpha():
         image = image.flatten(background=WHITE)
