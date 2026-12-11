@@ -1065,8 +1065,9 @@ class ExportPage(QWidget):
         self.source_list.set_rows(columns, entries, summary)
         self.row_inputs = [
             widget
+            for cell in self.source_list.cells()
             for kind in (DropSlot, QComboBox, QLineEdit, QCheckBox)
-            for widget in self.source_list.findChildren(kind)
+            for widget in cell.findChildren(kind)
         ]
         self.row_inputs += [row.remove_button for row in self.source_list.rows]
         self.rows_locked = self.running()

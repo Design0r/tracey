@@ -572,6 +572,14 @@ class FileTable(QTableWidget):
             self.rows.append(row)
         self.fit_columns()
 
+    def cells(self) -> list[QWidget]:
+        return [
+            cell
+            for row in range(self.rowCount())
+            for column in range(self.columnCount())
+            if (cell := self.cellWidget(row, column)) is not None
+        ]
+
     def fit_columns(self) -> None:
         metrics = self.horizontalHeader().fontMetrics()
         for column in range(self.columnCount()):
