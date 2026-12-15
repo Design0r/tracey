@@ -191,6 +191,10 @@ QTabBar[role="scenes"] QToolButton[role="remove"] {
     padding: 0 0 2px 0; margin-right: 8px; border-radius: 9px; font-size: 14px;
     min-width: 18px; max-width: 18px; min-height: 16px; max-height: 16px;
 }
+QFrame[role="scenebar"] QToolButton[role="more"] {
+    padding: 0 0 2px 0; font-size: 18px;
+    min-width: 30px; max-width: 30px; min-height: 28px; max-height: 28px;
+}
 QSplitter::handle { background: transparent; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }

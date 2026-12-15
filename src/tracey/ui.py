@@ -211,7 +211,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(16, 10, 16, 0)
         layout.setSpacing(6)
         layout.addWidget(self.tabs, 0, Qt.AlignmentFlag.AlignBottom)
-        layout.addWidget(add)
+        layout.addWidget(add, 0, Qt.AlignmentFlag.AlignBottom)
         layout.addStretch()
         return bar
 
