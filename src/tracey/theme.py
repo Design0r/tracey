@@ -188,8 +188,8 @@ QTabBar[role="scenes"]::tab {
 QTabBar[role="scenes"]::tab:hover { background: @hover; color: @text; }
 QTabBar[role="scenes"]::tab:selected { background: @accent-soft; border-color: @accent; color: @text; }
 QTabBar[role="scenes"] QToolButton[role="remove"] {
-    padding: 0 0 2px 0; border-radius: 9px; font-size: 14px;
-    min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px;
+    padding: 0 0 2px 0; margin-right: 8px; border-radius: 9px; font-size: 14px;
+    min-width: 18px; max-width: 18px; min-height: 16px; max-height: 16px;
 }
 QSplitter::handle { background: transparent; }
 QScrollArea { background: transparent; border: none; }
