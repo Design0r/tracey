@@ -183,11 +183,14 @@ QFrame[role="dropslot"] QLabel:disabled { color: @faint; }
 QFrame[role="scenebar"] { background: transparent; }
 QTabBar[role="scenes"]::tab {
     background: transparent; color: @muted; border: 1px solid transparent; border-radius: 7px;
-    padding: 5px 6px 5px 12px; margin-right: 4px; min-width: 60px;
+    padding: 5px 7px 5px 12px; margin-right: 4px; min-width: 60px;
 }
 QTabBar[role="scenes"]::tab:hover { background: @hover; color: @text; }
 QTabBar[role="scenes"]::tab:selected { background: @accent-soft; border-color: @accent; color: @text; }
-QTabBar[role="scenes"] QToolButton[role="remove"] { padding: 0 5px; }
+QTabBar[role="scenes"] QToolButton[role="remove"] {
+    padding: 0 0 2px 0; border-radius: 9px; font-size: 14px;
+    min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px;
+}
 QSplitter::handle { background: transparent; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }

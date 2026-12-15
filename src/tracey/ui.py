@@ -201,7 +201,7 @@ class MainWindow(QMainWindow):
         shortcut = QKeySequence(QKeySequence.StandardKey.AddTab).toString(
             QKeySequence.SequenceFormat.NativeText
         )
-        add.setToolTip(f"New scene, with no files and a fresh profile ({shortcut})")
+        add.setToolTip(f"New scene, with no files and the same profile ({shortcut})")
         add.clicked.connect(self.new_scene)
         self.add_scene_button = add
 
@@ -287,7 +287,8 @@ class MainWindow(QMainWindow):
     # --- scenes --------------------------------------------------------------
 
     def new_scene(self) -> None:
-        """Opens a scene set up like a fresh start: no files, the first profile."""
+        """Opens a scene with no files and the profile selected in the open scene."""
+        profile = self.inherited_profile()
         self.scene_count += 1
         scene = Scene(f"{SCENE_NAME} {self.scene_count}")
         page = ExportPage(
@@ -309,9 +310,16 @@ class MainWindow(QMainWindow):
         self.scene = scene
         self.stack.setCurrentWidget(page)
         self.message = ""
-        self.load_profile(self.profiles[0] if self.profiles else ExportProfile())
+        self.load_profile(profile)
         self.update_close_buttons()
         self.refresh()
+
+    def inherited_profile(self) -> ExportProfile:
+        p = self.scene.profile if self.scene is not None else ExportProfile()
+        selected = next((s for s in self.profiles if p.id and s.id == p.id), None)
+        if selected is not None:
+            return selected
+        return self.profiles[0] if self.profiles else ExportProfile()
 
     def on_tab_changed(self, index: int) -> None:
         if 0 <= index < len(self.scenes) and self.scenes[index] is not self.scene:
