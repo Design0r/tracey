@@ -61,7 +61,7 @@ INTENTS = {
 }
 TIFF_COMPRESSION = {TiffCompression.NONE: "none", TiffCompression.LZW: "lzw"}
 K_RAMP_STEPS = 256  # K-only inks measured to match lightness
-MAX_WORKERS = 4
+MAX_WORKERS = 6
 LUT_STEPS = 1000  # L* steps the lightness → K table resolves
 
 
@@ -831,8 +831,11 @@ def execute_profile(
 
 
 def export_workers() -> int:
-    """Files exported at once: half the cores, at most 4, so a batch of large
-    16-bit images (about 200 MB each at 6000 x 4000) stays within memory."""
+    """Files exported at once: half the cores, at most 6, so a batch of large
+    16-bit images (about 600 MB each in flight at 6000 x 4000) stays within memory.
+
+    Each of these files runs libvips on a single thread: its savers take rows one
+    at a time, so extra libvips threads mostly spin and starve the other files."""
     return max(1, min(MAX_WORKERS, (os.cpu_count() or 2) // 2))
 
 
@@ -892,22 +895,28 @@ def execute_jobs(
     results: list[ExportResult] = []
     queue = iter(jobs)
     workers = max(1, workers)
-    with ThreadPoolExecutor(workers, thread_name_prefix="export") as pool:
-        running: deque[Future[ExportResult]] = deque()
+    vips_threads = pyvips.concurrency_get()
+    if workers > 1:
+        pyvips.concurrency_set(1)
+    try:
+        with ThreadPoolExecutor(workers, thread_name_prefix="export") as pool:
+            running: deque[Future[ExportResult]] = deque()
 
-        def start_next() -> None:
-            while len(running) < workers and not stopped():
-                job = next(queue, None)
-                if job is None:
-                    return
-                running.append(pool.submit(run, *job))
+            def start_next() -> None:
+                while len(running) < workers and not stopped():
+                    job = next(queue, None)
+                    if job is None:
+                        return
+                    running.append(pool.submit(run, *job))
 
-        start_next()
-        while running:
-            result = running.popleft().result()
-            results.append(result)
-            if progress and not progress(result):
-                stop.set()
             start_next()
+            while running:
+                result = running.popleft().result()
+                results.append(result)
+                if progress and not progress(result):
+                    stop.set()
+                start_next()
+    finally:
+        pyvips.concurrency_set(vips_threads)
 
     return results
