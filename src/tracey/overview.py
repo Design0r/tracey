@@ -35,7 +35,7 @@ CAPTION_SIZE = 11.0
 IMAGE_DPI = 300
 THUMBNAIL_SIZE = round(TILE * IMAGE_DPI / POINTS_PER_INCH)
 WHITE = [255.0, 255.0, 255.0]
-PREVIEWABLE = {
+QUICK_PREVIEW = {
     img.EXTENSIONS[fmt] for fmt in (ImageFormat.TIFF, ImageFormat.JPEG, ImageFormat.PNG)
 }
 EXPORTED = set(img.EXTENSIONS.values())
@@ -59,7 +59,7 @@ def tile_for(source: Path, outputs: Sequence[Path]) -> Tile | None:
         return Tile(source.name, source)
     if not exports:
         return None
-    image = next((o for o in exports if o.suffix in PREVIEWABLE), source)
+    image = next((o for o in exports if o.suffix in QUICK_PREVIEW), exports[0])
     return Tile(exports[0].name, image)
 
 

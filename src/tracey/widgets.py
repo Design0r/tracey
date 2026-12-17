@@ -40,8 +40,8 @@ from tracey import img
 from tracey.store import Choice
 from tracey.theme import repolish, set_role
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
-IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.tif *.tiff)"
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".psd", ".psb"}
+IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.tif *.tiff *.psd *.psb)"
 
 
 def is_image(path: Path) -> bool:

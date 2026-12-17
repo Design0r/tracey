@@ -164,12 +164,23 @@ def unlimited(path: Path) -> bool:
     return accepts_unlimited(pyvips.ffi.string(loader).decode())
 
 
+def open_psd(path: Path) -> pyvips.Image:
+    try:
+        return psd.load_psd(path)
+    except psd.PsdError as e:
+        raise pyvips.Error(str(e), str(e)) from e
+
+
 def open_image(path: Path) -> pyvips.Image:
+    if psd.is_psd(path):
+        return open_psd(path)
     options = {"unlimited": True} if unlimited(path) else {}
     return pyvips.Image.new_from_file(str(path), **options).autorot()
 
 
 def open_thumbnail(path: Path, width: int, **options: Any) -> pyvips.Image:
+    if psd.is_psd(path):
+        return open_psd(path).thumbnail_image(width, **options)
     name = f"{path}[unlimited]" if unlimited(path) else str(path)
     return pyvips.Image.thumbnail(name, width, **options)
 

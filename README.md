@@ -4,7 +4,7 @@ Batch image export with reusable processing profiles.
 
 ![Tracey](docs/screenshot.png)
 
-Drop images or folders onto the window, configure the pipeline, and run the batch.
+Drop JPEG, PNG, TIFF or PSD images, or folders of them, onto the window, configure the pipeline, and run the batch.
 Every file passes through the enabled stages in order:
 
 - **Color**: convert or assign sRGB, eciRGB v2, CMYK or ISO Coated v2, with rendering intent and black point compensation
